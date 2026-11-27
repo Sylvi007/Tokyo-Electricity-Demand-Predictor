@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokyo Electricity Demand Predictor</title>
+<meta name="description" content="Pick a day and the weather; a trained Gradient Boosting model predicts the hourly electricity demand in the Tokyo (TEPCO) area.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Ccircle cx='17' cy='17' r='16' fill='%23e8452c'/%3E%3Cpath d='M19 5 9 19h7l-2 10 11-15h-7z' fill='%23fff'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1620; --panel: #13222f; --panel-2: #182a39; --line: rgba(143,184,222,.18); --ink: #e6edf3;
+    --ink-2: #9fb0c0; --ink-3: #6f8293; --accent: #e8452c; --pred: #ff6a4d; --actual: #8fb8de; --supply: #7d8b99;
+    --good: #3ecf8e; --warn: #f5b83d; --bad: #ff5a5a; --bar: #0e3a5c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI",
+         "Hiragino Sans", "Noto Sans JP", sans-serif; -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; color: inherit; }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 20px 22px 40px; }
+
+  .app-bar { background: var(--bar); border-radius: 16px; padding: 16px 22px; display: flex; align-items: center;
+             gap: 14px; margin-bottom: 18px; }
+  .app-bar h1 { font-size: 26px; margin: 0; line-height: 1.15; color: #f2f7fb; }
+  .app-bar p { margin: 4px 0 0; color: #a9c4da; }
+  .bar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .pill { font-size: 13px; color: #a9c4da; border: 1px solid #2b5a80; border-radius: 999px; padding: 3px 11px;
+          white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .src { font-size: 14px; color: #f2f7fb; text-decoration: none; border: 1px solid #2b5a80; border-radius: 10px;
+         padding: 7px 12px; display: inline-flex; gap: 7px; align-items: center; white-space: nowrap; }
+  .src:hover { background: rgba(255,255,255,.06); }
+
+  .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 26px; align-items: start; }
+  .layout > * { min-width: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px 16px 18px;
+           position: sticky; top: 16px; }
+  .step { font-size: 12px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-2); margin-top: 4px; }
+  .panel h2 { font-size: 22px; margin: 2px 0 10px; }
+  .panel h2.second { margin-top: 22px; }
+  label { display: block; font-size: 14px; color: var(--ink-2); margin: 10px 0 5px; }
+  input[type=date], input[type=number] { width: 100%; background: var(--bg); border: 1px solid var(--line);
+         border-radius: 10px; padding: 9px 11px; outline: none; }
+  input[type=date]:focus, input[type=number]:focus { border-color: var(--accent); }
+  input.invalid { border-color: var(--bad); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .two label { margin-top: 4px; }
+  .muted { color: var(--ink-2); font-size: 14px; margin: 6px 0 8px; }
+  .range-row { display: flex; justify-content: space-between; align-items: baseline; }
+  .range-row output { color: var(--pred); font-weight: 600; font-size: 14px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin: 2px 0 4px; }
+  .btn { width: 100%; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+         cursor: pointer; text-align: center; }
+  .btn:hover { border-color: var(--accent); color: #fff; }
+  .btn.active { background: var(--panel-2); border-color: rgba(232,69,44,.6); }
+  .examples { display: grid; gap: 8px; }
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+
+  .day-line { font-size: 22px; font-weight: 650; margin: 0 0 6px; }
+  .chip { display: inline-block; font-size: 13px; border-radius: 999px; padding: 2px 11px; margin: 0 6px 4px 0;
+          background: rgba(143,184,222,.14); color: #cfe0ef; }
+  .chip.test { background: rgba(62,207,142,.15); color: #7fe3b4; }
+  .chip.train { background: rgba(245,184,61,.15); color: #f5cf7d; }
+  .alert { border-radius: 12px; padding: 12px 15px; margin: 12px 0 0; display: flex; gap: 10px; align-items: flex-start; }
+  .alert .ic { flex: none; line-height: 1.5; }
+  .alert.info { background: rgba(143,184,222,.12); color: #cfe0ef; }
+  .alert.warn { background: rgba(245,184,61,.13); color: #f7d48a; }
+  .alert.ok { background: rgba(62,207,142,.12); color: #8ee6bd; }
+  .alert.err { background: rgba(255,90,90,.13); color: #ff9b9b; }
+  .note { color: var(--ink-2); font-size: 14px; margin: 10px 0 0; }
+
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .card .label { font-size: 13px; color: var(--ink-2); }
+  .card .value { font-size: 29px; font-weight: 700; line-height: 1.15; margin-top: 3px; }
+  .card .value small { font-size: 15px; font-weight: 500; color: var(--ink-2); }
+  .card .sub { font-size: 13px; color: var(--ink-2); margin-top: 6px; }
+
+  .chart-card { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+                padding: 14px 14px 8px; position: relative; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: #cfe0ef; padding: 0 4px 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend svg { flex: none; }
+  #chart { width: 100%; display: block; touch-action: pan-y; }
+  #chart text { fill: var(--ink-2); font-size: 12px; }
+  .tip { position: absolute; pointer-events: none; background: #0b1620; border: 1px solid var(--line);
+         border-radius: 10px; padding: 8px 11px; font-size: 13px; min-width: 190px; box-shadow: 0 6px 22px rgba(0,0,0,.4);
+         display: none; z-index: 2; }
+  .tip b { display: block; margin-bottom: 3px; }
+  .tip div { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); }
+  .tip div span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin-top: 22px; }
+  .tab { background: none; border: 0; padding: 8px 0; cursor: pointer; color: var(--ink-2);
+         border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab[aria-selected=true] { color: var(--pred); border-color: var(--pred); }
+  .tab-body { padding-top: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-2); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  .table-scroll { max-height: 430px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+  .dl { margin-top: 12px; width: auto; padding: 8px 14px; }
+  .prose p, .prose li { color: #cfe0ef; }
+  .prose ol { padding-left: 20px; }
+  .check td, .check th { text-align: left; }
+  .foot { color: var(--ink-3); font-size: 13px; margin-top: 30px; }
+  .foot a { color: var(--ink-2); }
+  .loading { padding: 60px 0; text-align: center; color: var(--ink-2); }
+
+  @media (max-width: 1000px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .panel { position: static; }
+    .wrap { padding: 12px 12px 30px; }
+    .app-bar { flex-wrap: wrap; padding: 14px 16px; }
+    .app-bar h1 { font-size: 21px; }
+    .bar-right { margin-left: 0; width: 100%; justify-content: space-between; }
+    .card .value { font-size: 24px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="app-bar">
+    <svg width="44" height="44" viewBox="0 0 34 34" aria-hidden="true" style="flex:none"><circle cx="17" cy="17" r="16" fill="#e8452c"/><path d="M19 5 9 19h7l-2 10 11-15h-7z" fill="#fff"/></svg>
+    <div>
+      <h1>Tokyo Electricity Demand Predictor</h1>
+      <p>Pick a day, set the weather, and the trained model predicts demand for every hour.</p>
+    </div>
+    <div class="bar-right">
+      <span class="pill" id="status"><span class="dot"></span>Loading the model…</span>
+      <a class="src" href="https://github.com/Sylvi007/Tokyo-Electricity-Demand-Predictor" target="_blank" rel="noopener">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+        Source code</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="panel" aria-label="Inputs">
+      <div class="step">Step 1</div>
+      <h2>Pick a day</h2>
+      <label for="day">Day</label>
+      <input type="date" id="day">
+      <p class="muted">Or try an example:</p>
+      <div class="examples" id="examples"></div>
+
+      <div class="step" style="margin-top:22px">Step 2</div>
+      <h2>Set the weather</h2>
+      <p class="muted">It starts with the real weather of that day. Change it to ask “what if?”.</p>
+      <div class="two">
+        <div><label for="max_temp">Max temp (°C)</label><input type="number" id="max_temp" step="0.5" min="-15" max="45" inputmode="decimal"></div>
+        <div><label for="min_temp">Min temp (°C)</label><input type="number" id="min_temp" step="0.5" min="-20" max="40" inputmode="decimal"></div>
+      </div>
+      <div class="range-row"><label for="humidity">Humidity (%)</label><output id="humidity_out"></output></div>
+      <input type="range" id="humidity" min="0" max="100" step="1">
+      <div class="range-row"><label for="sunshine">Sunshine (hours)</label><output id="sunshine_out"></output></div>
+      <input type="range" id="sunshine" min="0" max="14" step="0.1">
+      <div class="row3">
+        <button class="btn" id="colder" title="Make the whole day 3 °C colder">−3 °C</button>
+        <button class="btn" id="hotter" title="Make the whole day 3 °C hotter">+3 °C</button>
+        <button class="btn" id="reset" title="Back to the real weather of this day">Reset</button>
+      </div>
+    </aside>
+
+    <main id="results"><div class="loading">Loading the trained model and the data…</div></main>
+  </div>
+
+  <p class="foot">Data © TEPCO Power Grid and the Japan Meteorological Agency (processed), via
+    <a href="https://github.com/kaseee/tokyo-grid-lab" target="_blank" rel="noopener">kaseee/tokyo-grid-lab</a>.
+    Model: tuned Gradient Boosting (scikit-learn), 30 features, trained on Apr 2022 – Dec 2025, running in your
+    browser. Also available as a <a href="https://tokyo-demand-predictor.streamlit.app/" target="_blank" rel="noopener">Streamlit app</a>.</p>
+</div>
+
+<script src="engine.js"></script>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const EXAMPLES = [["Hottest day of 2026", "2026-07-23"], ["Cold winter workday", "2026-01-23"],
+    ["Golden Week holiday", "2026-05-04"], ["Latest day in the data", "2026-10-12"]];
+  const LEVEL = { good: "var(--good)", warning: "var(--warn)", critical: "var(--bad)" };
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const hh = (h) => String(h).padStart(2, "0") + ":00";
+  const f1 = (v) => v.toFixed(1), sign = (v, d = 1) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
+  const num = (v) => Math.round(v).toLocaleString("en-US");
+  const g = (v) => String(Number(Number(v).toFixed(2)));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let E = null, last = null, tab = "table", timer = null;
+
+  function setStatus(color, text) { $("status").innerHTML = `<span class="dot" style="background:${color}"></span>${text}`; }
+
+  // ---------- inputs ----------
+  function readWeather() {
+    const n = (id) => { const v = $(id).value.trim(); return v === "" ? NaN : Number(v); };
+    return { max_temp: n("max_temp"), min_temp: n("min_temp"), humidity: n("humidity"), sunshine: n("sunshine") };
+  }
+  function writeWeather(w) {
+    $("max_temp").value = w.max_temp.toFixed(1); $("min_temp").value = w.min_temp.toFixed(1);
+    $("humidity").value = w.humidity; $("sunshine").value = w.sunshine;
+    updateOutputs();
+  }
+  function updateOutputs() {
+    $("humidity_out").textContent = $("humidity").value + " %";
+    $("sunshine_out").textContent = Number($("sunshine").value).toFixed(1) + " h";
+  }
+  function setDay(day) {
+    $("day").value = day;
+    try { writeWeather(E.actualWeather(day)); } catch (e) { /* invalid day: shown by run() */ }
+    run();
+  }
+  function shift(delta) {
+    const w = readWeather();
+    if (Number.isNaN(w.max_temp) || Number.isNaN(w.min_temp)) return run();
+    $("max_temp").value = Math.min(45, w.max_temp + delta).toFixed(1);
+    $("min_temp").value = Math.max(-20, Math.min(40, w.min_temp + delta)).toFixed(1);
+    run();
+  }
+  function soon() { clearTimeout(timer); timer = setTimeout(run, 220); }
+
+  // ---------- run the model ----------
+  function run() {
+    let r;
+    $("max_temp").classList.remove("invalid"); $("min_temp").classList.remove("invalid"); $("day").classList.remove("invalid");
+    try {
+      r = E.predict($("day").value, readWeather());
+    } catch (e) {
+      if (e instanceof DemandEngine.InputError) {
+        if (/date/i.test(e.message)) $("day").classList.add("invalid");
+        if (/temperature/i.test(e.message)) { $("max_temp").classList.add("invalid"); $("min_temp").classList.add("invalid"); }
+        $("results").innerHTML = `<div class="alert err" role="alert"><span class="ic">⛔</span><div><b>Please check your input.</b> ${esc(e.message)}</div></div>`;
+      } else {
+        $("results").innerHTML = `<div class="alert err" role="alert"><span class="ic">⛔</span><div>Something went wrong while predicting: ${esc(e.message)}</div></div>`;
+      }
+      last = null; markExamples(); return;
+    }
+    last = r; render(r); markExamples();
+  }
+  function markExamples() {
+    document.querySelectorAll("#examples .btn").forEach((b) => b.classList.toggle("active", b.dataset.day === $("day").value));
+  }
+
+  // ---------- results ----------
+  function render(r) {
+    const info = E.dayInfo(r.day), w = r.weather, a = r.actual_weather;
+    let html = `<div class="day-line">${E.longDate(r.day)}</div>
+      <span class="chip">${info.kind}</span><span class="chip">${info.season}</span>` +
+      (r.seen_in_training ? `<span class="chip train">Seen in training (2022–2025)</span>` : `<span class="chip test">Unseen test day (2026)</span>`);
+    if (r.scenario) {
+      html += `<div class="alert info"><span class="ic">🧪</span><div><b>What-if scenario.</b> Your weather: ${g(w.max_temp)} / ${g(w.min_temp)} °C,
+        ${g(w.humidity)} % humidity, ${g(w.sunshine)} h sun. The real weather was ${g(a.max_temp)} / ${g(a.min_temp)} °C, ${g(a.humidity)} %, ${g(a.sunshine)} h.` +
+        r.notes.map((n) => ` ${esc(n)}`).join("") + `</div></div>`;
+    }
+    for (const msg of r.warnings) html += `<div class="alert warn"><span class="ic">⚠️</span><div>${esc(msg)}</div></div>`;
+    if (r.seen_in_training && !r.scenario) {
+      html += `<p class="note">This day was used to train the model, so the match with reality looks better than it really is. Pick a 2026 day to see true test performance.</p>`;
+    }
+    const minHour = r.min_hour;
+    const peakSub = r.scenario ? `at ${hh(r.peak_hour)} · ${sign(r.peak_gw - r.base_peak_gw)} GW from your weather`
+      : `at ${hh(r.peak_hour)} · real peak ${f1(r.actual_peak_gw)} GW at ${hh(r.actual_peak_hour)}`;
+    const energySub = r.scenario ? `${sign(r.energy_gwh - r.base_energy_gwh, 0)} GWh from your weather` : `real: ${num(r.actual_energy_gwh)} GWh`;
+    const cards = [
+      ["Predicted peak", `${f1(r.peak_gw)} <small>GW</small>`, peakSub],
+      ["Lowest hour", `${f1(r.min_gw)} <small>GW</small>`, `at ${hh(minHour)}`],
+      ["Energy for the day", `${num(r.energy_gwh)} <small>GWh</small>`, energySub],
+      ["Grid status at peak", `<span style="color:${LEVEL[r.grid_level]}">${r.grid_status}</span>`, `${Math.round(r.peak_usage_pct)} % of the supply TEPCO prepared`],
+    ];
+    html += `<div class="cards">${cards.map(([l, v, s]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`).join("")}</div>`;
+    const predName = r.scenario ? "Predicted (your weather)" : "Predicted";
+    html += `<div class="chart-card"><div class="legend">
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--pred)" stroke-width="3"/></svg>${predName}</span>
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--actual)" stroke-width="3" stroke-dasharray="6 4"/></svg>Actual (real weather)</span>
+        <span><svg width="22" height="6"><line x1="0" y1="3" x2="22" y2="3" stroke="var(--supply)" stroke-width="3" stroke-dasharray="2 3"/></svg>Supply prepared by TEPCO</span>
+        <span><svg width="16" height="10"><rect width="16" height="10" rx="2" fill="var(--pred)" opacity=".2"/></svg>Likely range (80 %)</span>
+      </div><svg id="chart" role="img" aria-label="Predicted and actual electricity demand for each hour"></svg><div class="tip" id="tip"></div></div>
+      <p class="note">The shaded band is where the real demand fell 80 % of the time in the 2026 test, for each hour.</p>`;
+    if (r.error_pct !== null) {
+      const good = r.error_pct <= 3;
+      html += `<div class="alert ${good ? "ok" : "warn"}"><span class="ic">${good ? "✅" : "⚠️"}</span><div>Average error on this day: <b>${f1(r.error_pct)} %</b>. ` +
+        (good ? "That is within the 3 % that grid planners consider a good day-ahead forecast." : "That is a harder day than usual for the model.") + `</div></div>`;
+    }
+    html += `<div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-tab="table">Hourly table</button>
+        <button class="tab" role="tab" data-tab="how">How it works</button>
+        <button class="tab" role="tab" data-tab="check">Model check</button></div><div class="tab-body" id="tab-body"></div>`;
+    $("results").innerHTML = html;
+    document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; renderTab(); }));
+    renderTab();
+    drawChart(r);
+  }
+
+  function tableRows(r) {
+    return r.hourly.map((h) => [hh(h.hour), f1(h.temp_tokyo), h.predicted.toFixed(2), `${f1(h.low)} – ${f1(h.high)}`,
+      h.actual.toFixed(2), h.supply.toFixed(2), Math.round(h.usage_pct)]);
+  }
+  const HEAD = ["Hour", "Tokyo °C", "Predicted GW", "Likely range GW", "Actual GW", "Supply GW", "Usage %"];
+
+  function renderTab() {
+    document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+    const body = $("tab-body"), r = last;
+    if (tab === "table") {
+      body.innerHTML = `<div class="table-scroll"><table><thead><tr>${HEAD.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>` +
+        tableRows(r).map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") +
+        `</tbody></table></div><button class="btn dl" id="dl">Download as CSV</button>`;
+      $("dl").addEventListener("click", () => {
+        const csv = [HEAD, ...tableRows(r)].map((row) => row.join(",")).join("\n");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+        link.download = `prediction_${r.day}.csv`; link.click(); URL.revokeObjectURL(link.href);
+      });
+    } else if (tab === "how") {
+      body.innerHTML = `<div class="prose"><ol>
+        <li><b>Your input:</b> a day and its weather (max and min temperature, humidity, sunshine).</li>
+        <li><b>Processing:</b> the app builds the 30 features the model was trained on: the hour, the day of the week, holidays and bridge days, the temperature for every hour (the real daily shape, stretched to your min and max), heating and cooling degrees, humidity, sunshine, and the demand from 2 days and 1 week earlier.</li>
+        <li><b>The model:</b> a tuned Gradient Boosting model (scikit-learn <code>HistGradientBoostingRegressor</code>, 1,000 trees) trained on April 2022 – December 2025. Its trees run right here in your browser and give the same numbers as the Python app.</li>
+        <li><b>The result:</b> the hourly curve with an 80 % band, the peak, the energy for the day, and the grid status, using TEPCO's bands: stable below 92 % of supply, tight 92–97 %, very tight from 97 %.</li></ol>
+        <p>Valid days: <b>${E.longDate(E.firstDay, true)} – ${E.longDate(E.lastDay, true)}</b>. The model needs the demand from the week before the day.</p></div>`;
+    } else {
+      const c = window.__check;
+      body.innerHTML = c ? `<div class="prose"><p>When the page opens, it re-runs the model on all <b>${c.hours.toLocaleString("en-US")} hours of the 2026 test period</b> (never seen in training) to check that the model loaded correctly.</p></div>
+        <table class="check"><tr><th>Check</th><th>Result</th></tr>
+        <tr><td>Model</td><td>1,000 Gradient Boosting trees from model_trees.json</td></tr>
+        <tr><td>Test error (MAPE)</td><td><b>${c.mape.toFixed(2)} %</b> (expected 2.02 %)</td></tr>
+        <tr><td>Hours predicted within 3 %</td><td>${Math.round(c.within3)} %</td></tr>
+        <tr><td>Status</td><td>${c.ok ? "✅ passed" : "⚠️ different from expected"}</td></tr></table>`
+        : `<p class="note">The check is still running…</p>`;
+    }
+  }
+
+  // ---------- chart ----------
+  function drawChart(r) {
+    const svg = $("chart"), tip = $("tip");
+    const W = svg.parentElement.clientWidth - 28, H = W < 560 ? 290 : 380;
+    const m = { l: 46, r: 12, t: 10, b: 34 };
+    const all = r.hourly.flatMap((h) => [h.low, h.high, h.actual, h.supply, h.predicted]);
+    const step = Math.max(...all) - Math.min(...all) > 28 ? 10 : 5;
+    const lo = Math.floor(Math.min(...all) / step) * step, hi = Math.ceil(Math.max(...all) / step) * step;
+    const x = (h) => m.l + (h / 23) * (W - m.l - m.r), y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
+    const path = (key) => r.hourly.map((h, i) => `${i ? "L" : "M"}${x(h.hour).toFixed(1)},${y(h[key]).toFixed(1)}`).join("");
+    const band = r.hourly.map((h, i) => `${i ? "L" : "M"}${x(h.hour).toFixed(1)},${y(h.high).toFixed(1)}`).join("") +
+      r.hourly.slice().reverse().map((h) => `L${x(h.hour).toFixed(1)},${y(h.low).toFixed(1)}`).join("") + "Z";
+    let grid = "";
+    for (let v = lo; v <= hi; v += step) {
+      grid += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="#22313f"/><text x="${m.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+    }
+    for (let h = 0; h < 24; h += 3) {
+      grid += `<line x1="${x(h)}" x2="${x(h)}" y1="${m.t}" y2="${H - m.b}" stroke="#1b2935"/><text x="${x(h)}" y="${H - m.b + 18}" text-anchor="middle">${W < 560 ? String(h).padStart(2, "0") : hh(h)}</text>`;
+    }
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("height", H);
+    svg.innerHTML = `${grid}<text transform="rotate(-90)" x="${-(H - m.b + m.t) / 2}" y="12" text-anchor="middle">GW</text>
+      <path d="${band}" fill="var(--pred)" opacity=".17"/>
+      <path d="${path("supply")}" fill="none" stroke="var(--supply)" stroke-width="2" stroke-dasharray="2 3"/>
+      <path d="${path("actual")}" fill="none" stroke="var(--actual)" stroke-width="2.2" stroke-dasharray="6 4"/>
+      <path d="${path("predicted")}" fill="none" stroke="var(--pred)" stroke-width="2.6" stroke-linejoin="round"/>
+      <line id="cross" y1="${m.t}" y2="${H - m.b}" stroke="#cfe0ef" stroke-opacity=".35" visibility="hidden"/>
+      <circle id="cp" r="4.5" fill="var(--pred)" stroke="var(--bg)" stroke-width="2" visibility="hidden"/>
+      <circle id="ca" r="4" fill="var(--actual)" stroke="var(--bg)" stroke-width="2" visibility="hidden"/>
+      <rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" id="hit"/>`;
+    const hit = $("hit");
+    const show = (ev) => {
+      const box = svg.getBoundingClientRect(), px = (ev.clientX - box.left) * (W / box.width);
+      const hr = Math.max(0, Math.min(23, Math.round((px - m.l) / (W - m.l - m.r) * 23))), d = r.hourly[hr];
+      $("cross").setAttribute("x1", x(hr)); $("cross").setAttribute("x2", x(hr)); $("cross").setAttribute("visibility", "visible");
+      $("cp").setAttribute("cx", x(hr)); $("cp").setAttribute("cy", y(d.predicted)); $("cp").setAttribute("visibility", "visible");
+      $("ca").setAttribute("cx", x(hr)); $("ca").setAttribute("cy", y(d.actual)); $("ca").setAttribute("visibility", "visible");
+      tip.innerHTML = `<b>${hh(hr)} · ${f1(d.temp_tokyo)} °C</b><div><span>Predicted</span><span>${d.predicted.toFixed(2)} GW</span></div>
+        <div><span>Likely range</span><span>${f1(d.low)} – ${f1(d.high)}</span></div><div><span>Actual</span><span>${d.actual.toFixed(2)} GW</span></div>
+        <div><span>Supply</span><span>${d.supply.toFixed(2)} GW</span></div><div><span>Usage</span><span>${Math.round(d.usage_pct)} %</span></div>`;
+      tip.style.display = "block";
+      const scale = box.width / W, left = x(hr) * scale + 14 + 14;
+      tip.style.left = (left + tip.offsetWidth > box.width ? left - tip.offsetWidth - 28 : left) + "px";
+      tip.style.top = "52px";
+    };
+    const hide = () => { tip.style.display = "none"; ["cross", "cp", "ca"].forEach((id) => $(id).setAttribute("visibility", "hidden")); };
+    hit.addEventListener("pointermove", show); hit.addEventListener("pointerdown", show); hit.addEventListener("pointerleave", hide);
+  }
+
+  // ---------- start ----------
+  $("examples").innerHTML = EXAMPLES.map(([label, d]) =>
+    `<button class="btn" data-day="${d}">${label} · ${Number(d.slice(8))} ${MON[Number(d.slice(5, 7)) - 1]}</button>`).join("");
+  document.querySelectorAll("#examples .btn").forEach((b) => b.addEventListener("click", () => setDay(b.dataset.day)));
+  $("day").addEventListener("change", () => setDay($("day").value));
+  ["max_temp", "min_temp"].forEach((id) => $(id).addEventListener("input", soon));
+  ["humidity", "sunshine"].forEach((id) => $(id).addEventListener("input", () => { updateOutputs(); soon(); }));
+  $("colder").addEventListener("click", () => shift(-3));
+  $("hotter").addEventListener("click", () => shift(3));
+  $("reset").addEventListener("click", () => setDay($("day").value));
+  let resizeTimer;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => last && drawChart(last), 150); });
+
+  Promise.all([fetch("data.json").then((r) => { if (!r.ok) throw new Error("data.json: " + r.status); return r.json(); }),
+               fetch("model_trees.json").then((r) => { if (!r.ok) throw new Error("model_trees.json: " + r.status); return r.json(); })])
+    .then(([D, M]) => {
+      E = DemandEngine.makeEngine(D, M);
+      $("day").min = E.firstDay; $("day").max = E.lastDay;
+      setStatus("var(--warn)", "Checking the model…");
+      setDay(EXAMPLES[0][1]);
+      setTimeout(() => {
+        const c = E.selfCheck(); window.__check = c;
+        setStatus(c.ok ? "var(--good)" : "var(--warn)", c.ok ? `Model ready · test error ${c.mape.toFixed(2)} %` : "Model loaded · check failed");
+        if (tab === "check" && last) renderTab();
+      }, 60);
+    })
+    .catch((e) => {
+      setStatus("var(--bad)", "Model not loaded");
+      $("results").innerHTML = `<div class="alert err" role="alert"><span class="ic">⛔</span><div><b>The model could not be loaded.</b> ${esc(e.message)}. Please refresh the page.</div></div>`;
+    });
+})();
+</script>
+</body>
+</html>
